@@ -49,6 +49,10 @@ fn is_record(value: &serde_json::Value) -> bool {
     }
 }
 
+fn is_file_value(value: Option<&serde_json::Value>) -> bool {
+    matches!(value, Some(serde_json::Value::Object(map)) if !map.is_empty() && !map.contains_key("id"))
+}
+
 fn is_collection(value: &serde_json::Value) -> bool {
     as_collection(value).is_some()
 }
@@ -82,6 +86,8 @@ fn convert_object_to_graphql(field: &str, data: &serde_json::Value) -> String {
         // image value (e.g. `{ "url": .., "name": .. }`). Those types have no `id`
         // field, so select the property by name like a top-level file property.
         serde_json::Value::Object(object) if !object.is_empty() => field.to_string(),
+        // Same for an array of such values (a multi file or image property).
+        serde_json::Value::Array(arr) if is_file_value(arr.first()) => field.to_string(),
         // Empty objects or arrays without a usable record shape still represent a
         // relation in GraphQL and therefore need a subselection. Fall back to
         // `field { id }` so the query stays valid.
@@ -1200,6 +1206,87 @@ fragment taskFields on Task {
         id
         name
         resume
+    }
+}"#
+                    .to_string(),
+                    name: "taskFields".to_string(),
+                }
+                .minify()
+            );
+        }
+
+        fn has_many(name: &str, value: serde_json::Value) -> BettyPropertyMap {
+            BettyPropertyMap {
+                key: vec![BettyPropertyPath {
+                    kind: "HAS_MANY".to_string(),
+                    name: name.to_string(),
+                    object_fields: None,
+                }],
+                value: Some(value.to_string()),
+            }
+        }
+
+        #[test]
+        fn returns_task_fragment_without_id_for_file_and_image_values_in_collection() {
+            let property_map = vec![has_many(
+                "users",
+                json!([
+                    {
+                        "id": 1,
+                        "name": "John",
+                        "avatar": { "url": "https://example.com/a.png", "name": "a.png" },
+                        "resume": { "url": "https://example.com/r.pdf", "name": "r.pdf" }
+                    },
+                    { "id": 2, "name": "Jane", "avatar": null, "resume": null }
+                ]),
+            )];
+
+            let fragment = parse_to_gql_fragment("Task", property_map);
+
+            assert_eq!(
+                fragment.minify(),
+                GraphQL {
+                    gql: r#"
+fragment taskFields on Task {
+    id
+    users {
+        avatar
+        id
+        name
+        resume
+    }
+}"#
+                    .to_string(),
+                    name: "taskFields".to_string(),
+                }
+                .minify()
+            );
+        }
+
+        #[test]
+        fn returns_task_fragment_without_id_for_file_collection_in_collection() {
+            let property_map = vec![has_many(
+                "users",
+                json!([{
+                    "id": 1,
+                    "documents": [
+                        { "url": "https://example.com/a.pdf", "name": "a.pdf" },
+                        { "url": "https://example.com/b.pdf", "name": "b.pdf" }
+                    ]
+                }]),
+            )];
+
+            let fragment = parse_to_gql_fragment("Task", property_map);
+
+            assert_eq!(
+                fragment.minify(),
+                GraphQL {
+                    gql: r#"
+fragment taskFields on Task {
+    id
+    users {
+        documents
+        id
     }
 }"#
                     .to_string(),
